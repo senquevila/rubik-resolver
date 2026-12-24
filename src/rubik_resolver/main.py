@@ -7,7 +7,7 @@ from textwrap import fill as wrap
 
 from panda3d.core import loadPrcFileData
 from ursina import (
-    Button, EditorCamera, Entity, Mesh, Slider, Text, Ursina, Vec3, camera, color, held_keys, lerp, mouse, time, window,
+    Button, EditorCamera, Entity, Mesh, Slider, Text, Ursina, Vec3, camera, color, held_keys, mouse, time, window,
 )
 from ursina.shaders.text_shader import text_shader
 from ursina.shaders.unlit_shader import unlit_shader
@@ -22,8 +22,7 @@ PAINT = {
 }
 UNPAINTED = color.hex("#5a6270")
 HOW_TO = ("Hold your cube with yellow on top and green in front, then copy its colors here.\n"
-          "Pick a color and click or drag over the stickers. Stickers with only one possible color fill in alone.")
-ERASER = " "
+          "Pick a color and click or drag over the stickers: each color stays at 9, the sticker you cover moves over.")
 # Runs as its own program: on macOS, tkinter and the 3D window can't share one.
 FILE_DIALOG = """
 import sys, tkinter
@@ -38,7 +37,6 @@ if sys.argv[1] == "Save":
 else:
     print(filedialog.askopenfilename(**options))
 """
-BLANK = "".join(face if i % 9 == 4 else " " for i, face in enumerate(SOLVED))  # centers only
 # Unfolded cube: face -> (column, row) of its top left sticker, and its label.
 NET = {"U": (3, 0, "Top"), "L": (0, 3, "Left"), "F": (3, 3, "Front"), "R": (6, 3, "Right"),
        "B": (9, 3, "Back"), "D": (3, 6, "Bottom")}
@@ -308,20 +306,22 @@ class Controls(Entity):
                      color=color.black if face in "UD" else color.white)
 
         self.palette = {}
-        for n, face in enumerate(FACES + ERASER):
+        for n, face in enumerate(FACES):
             self.palette[face] = button = Button(
-                text="Erase", parent=camera.ui, color=paint_of(face), highlight_color=paint_of(face),
+                text="0/9", parent=camera.ui, color=paint_of(face), highlight_color=paint_of(face),
                 text_color=color.black if face in "UD" else color.white,
                 position=(NET_LEFT + (n + 0.5) * 12 / 7 * NET_CELL, -0.29), scale=(0.08, 0.05),
                 on_click=lambda face=face: self.pick(face))
             build.append(button)
         for n, (page, text, action) in enumerate((
-            (build, "Clear", lambda: self.load(BLANK, "Paint your cube, then open Resolver")),
             (build, "Reset", lambda: self.load(SOLVED, "Solved cube")),
             (build, "Scramble", self.scramble),
+            (build, "Check", self.check),
         )):
             page.append(Button(text=text, parent=camera.ui, position=(NET_LEFT + (3 * n + 1.5) * NET_CELL, -0.38),
                                scale=(0.15, 0.06), on_click=action))
+        self.verdict = Text(position=(NET_LEFT + 9.2 * NET_CELL, -0.38), origin=(-0.5, 0))
+        build.append(self.verdict)
         resolve.append(Button(text="Solve", parent=camera.ui, position=(NET_LEFT + 1.5 * NET_CELL, -0.38),
                               scale=(0.15, 0.06), on_click=self.solve))
         for column, text, action in ((8, "Save", self.save), (11, "Open", self.open)):
@@ -350,7 +350,7 @@ class Controls(Entity):
         self.orbit = EditorCamera(rotate_key="left mouse", pan_speed=(0, 0))
         self.orbit.rotation = Vec3(28, -35, 0)
         self.look = None  # (pitch, yaw) the camera is moving to
-        self.painted = None
+        self.chosen = []  # stickers the person painted, oldest first; others move first in a swap
         self.initial = None  # the cube as it was when Solve was pressed
         self.dialog = None  # (file dialog process, what to do with the chosen path)
         self.pick("U")
@@ -408,20 +408,22 @@ class Controls(Entity):
                 self.orbit.rotation = Vec3(self.orbit.rotation_x + pitch * part, self.orbit.rotation_y + yaw * part, 0)
 
     def pick(self, face):
-        if self.view.state.count(face) == 9 and self.painted is not None:
-            self.status.text = f"All 9 {COLORS[face]} stickers are used. Erase one to move it."
-            return
         self.brush = face
         for other, button in self.palette.items():
             button.scale = (0.092, 0.075) if other == face else (0.08, 0.05)
 
     def load(self, state, message):
-        """Show a cube. Only a cleared one can be painted on."""
-        self.painted = state if state == BLANK else None  # what the person chose, without the filled-in part
+        self.chosen = []
         self.show_cube(state, message)
 
+    def check(self):
+        """Say whether the cube could be a real one, and if not, why."""
+        errors = validate(self.view.final_state())
+        self.verdict.color = color.red if errors else color.lime
+        self.verdict.text = wrap("\n".join(errors[:2]), 40) if errors else "Real cube: open Resolver and press Solve"
+
     def show_cube(self, state, message):
-        self.shown = state
+        self.verdict.text = ""  # the cube changed, so the last check no longer applies
         self.initial = None
         self.view.set_state(state)
         self.show_turn()
@@ -429,45 +431,33 @@ class Controls(Entity):
         for face in FACES:
             button, count = self.palette[face], state.count(face)
             button.text = f"{count}/9"
-            # Fade the colors that are used up.
-            used_up = self.painted is not None and count == 9
-            button.color = button.highlight_color = lerp(paint_of(face), window.color, 0.7 if used_up else 0)
 
     def paint(self, i):
+        """Give sticker i the brush color. Each color stays at 9: a sticker of the brush color
+        takes the color that was covered, so painting yellow white turns a white sticker yellow."""
         view = self.view
         if i % 9 == 4:
             self.status.text = "The centers are fixed: they show how to hold the cube"
             return
-        if view.current or view.queue or self.painted is None or view.state != self.shown:
-            if view.current or view.queue or view.state != SOLVED:
-                self.status.text = "Press Clear to paint a new cube"
-                return
-            self.load(BLANK, "")  # a solved cube: nothing to lose, so start painting
-        if self.shown[i] == self.brush:
+        if view.current or view.queue:
+            self.status.text = "Wait for the cube to stop turning"
             return
-        if self.brush == ERASER and self.painted[i] == ERASER:
-            self.status.text = "This one follows from the others. Erase the wrong sticker instead."
+        state, brush = list(view.state), self.brush
+        if state[i] == brush:  # already right: keep it from moving in later swaps
+            self.chosen = [j for j in self.chosen if j != i] + [i]
             return
-        painted = self.painted[:i] + self.brush + self.painted[i + 1:]
-        state = fill(painted)
-        if state is None:
-            fits = [COLORS[face] for face in FACES if fill(self.painted[:i] + face + self.painted[i + 1:])]
-            self.status.text = (f"Only {' or '.join(fits)} fits here. If that's wrong, erase the mistake first."
-                                if fits else "No color fits here, so another sticker is wrong. Erase it first.")
-            return
-        self.painted = painted
-        if ERASER in state:
-            message = f"{state.count(ERASER)} stickers to go"
-        else:
-            message = "\n".join(validate(state)[:2]) or "Complete! Open Resolver and press Solve"
-        self.show_cube(state, message)
-
-    def next_color(self):
-        """When a color is used up, move on to one that isn't."""
-        if self.painted is not None and self.shown.count(self.brush) == 9:
-            left = [face for face in FACES if self.shown.count(face) < 9]
-            if left:
-                self.pick(left[0])
+        if state.count(brush) >= 9:
+            # Prefer a sticker not painted by hand, then one pushed off its own face by an earlier swap,
+            # then the same spot on its own face.
+            j = min((j for j, face in enumerate(state) if face == brush and j % 9 != 4),
+                    key=lambda j: (j in self.chosen, FACES[j // 9] == brush, j % 9 != i % 9,
+                                   self.chosen.index(j) if j in self.chosen else 0))
+            state[j] = state[i]
+            if j in self.chosen:
+                self.chosen.remove(j)
+        state[i] = brush
+        self.chosen = [j for j in self.chosen if j != i] + [i]
+        self.show_cube("".join(state), "Press Check when the cube matches yours")
 
     def scramble(self):
         # An unfinished or impossible cube can't be scrambled into a solvable one.
@@ -508,11 +498,8 @@ class Controls(Entity):
                 action(Path(path))
 
     def saveable(self):
-        """The starting cube, even while its solution plays, or a half-painted one."""
-        if self.initial:
-            return self.initial
-        state = self.view.final_state()
-        return self.painted if self.painted is not None and state == self.shown else state
+        """The starting cube, even while its solution plays."""
+        return self.initial or self.view.final_state()
 
     def save(self):
         state = self.saveable()
@@ -537,14 +524,8 @@ class Controls(Entity):
         except ValueError:
             self.status.text = f"{path.name} is not a cube file"
             return
-        filled = fill(state)
-        if filled is None:
-            self.status.text = f"{path.name} has a cube that can't exist"
-            return
-        self.load(state, "")
-        if ERASER in state:
-            self.painted = state  # carry on painting
-        self.show_cube(filled, f"Opened {path.name}")
+        # A half-painted cube opens as it was saved; old files with blank stickers get what follows.
+        self.load(fill(state) or state, f"Opened {path.name}")
 
     def input(self, key):
         if key == "left mouse down":
@@ -552,8 +533,6 @@ class Controls(Entity):
             self.orbit.rotate_key = "nothing" if mouse.hovered_entity else "left mouse"
             if not mouse.hovered_entity:
                 self.look = None  # dragging takes over from an automatic camera move
-        elif key == "left mouse up":
-            self.next_color()  # not while dragging, or the drag would change color
         elif key in ("x", "y"):
             self.go_to(key.upper())
         elif key == "space":

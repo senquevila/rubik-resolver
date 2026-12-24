@@ -91,24 +91,19 @@ def test_painting(app, controls):
     """Copy a scrambled cube sticker by sticker through the mouse handling, then solve it."""
     view = controls.view
     target = apply(SOLVED, scramble(rng=random.Random(9)))
-    controls.load(main.BLANK, "")
-    controls.solve()
-    assert controls.status.text == "Stickers that still need a color: 48.", controls.status.text
+    controls.load(SOLVED, "")
     for i, face in enumerate(target):
         if i == 26:
             snapshot(app, "painting.png")
-        if view.state[i] != " ":
-            assert view.state[i] == face  # filled in, correctly
-            continue
         controls.palette[face].on_click()
         assert controls.brush == face
         mouse.left, mouse.hovered_entity = True, view.cells[i]
         controls.update()
         mouse.left, mouse.hovered_entity = False, None
-        controls.input("left mouse up")
+        assert all(controls.palette[face].text == "9/9" for face in FACES)  # painting only swaps
     assert view.state == target == read_scene(view)
-    assert controls.status.text == "Complete! Open Resolver and press Solve"
-    assert all(controls.palette[face].text == "9/9" for face in FACES)
+    controls.check()
+    assert controls.verdict.text.startswith("Real cube"), controls.verdict.text
 
     # Centers can't be painted, and an impossible cube is explained instead of solved.
     controls.pick("R")
@@ -130,43 +125,48 @@ def test_painting(app, controls):
     # Clicking the form by accident must not disturb a cube that is being played.
     controls.scramble()
     controls.paint(0)
-    assert view.queue and "Clear" in controls.status.text
+    assert view.queue and "Wait" in controls.status.text
 
 
 def test_limits(app, controls):
     view = controls.view
     up_front, front_up = piece("U", "F")
     controls.load(SOLVED, "")
+    # Painting a yellow sticker white turns the white one in the same spot yellow.
+    controls.pick("D")
+    controls.paint(3)
+    assert view.state[3] == "D" and view.state[27 + 3] == "U"
+    assert all(view.state.count(face) == 9 for face in FACES)
+    controls.check()
+    assert "swapped" in controls.verdict.text, controls.verdict.text
+    snapshot(app, "swap.png")
+    # Painting it back takes the yellow that was pushed away, not another one.
+    controls.pick("U")
+    controls.paint(3)
+    assert view.state == SOLVED
+    # Stickers painted by hand stay put while others give way.
     controls.pick("R")
-    controls.paint(up_front)  # painting on a solved cube starts a new one
-    assert view.state.count(" ") == 47
-    for wrong in "RL":  # the same color twice, and two opposite colors
-        controls.pick(wrong)
-        controls.paint(front_up)
-        assert view.state[front_up] == " " and controls.status.text.startswith("Only "), controls.status.text
-    snapshot(app, "refused.png")
-    controls.pick(main.ERASER)
     controls.paint(up_front)
-    assert view.state == main.BLANK
+    controls.pick("L")
+    controls.paint(front_up)
+    assert view.state[up_front] == "R" and view.state[front_up] == "L"
 
-    # A color runs out after 9 stickers, and the next one is picked on release.
+    # Check says whether the cube is a real one.
+    controls.check()
+    assert controls.verdict.color == main.color.red and "piece" in controls.verdict.text, controls.verdict.text
+    controls.load(apply(SOLVED, scramble(rng=random.Random(3))), "")
+    controls.check()
+    assert controls.verdict.text.startswith("Real cube")
     controls.pick("U")
-    for i in range(9):
-        controls.paint(i)
-    assert view.state.count("U") == 9 and controls.brush == "U"
-    controls.input("left mouse up")
-    assert controls.brush == "R"
-    controls.pick("U")
-    assert controls.brush == "R" and "All 9 yellow" in controls.status.text
-    controls.paint(9 + 8)
-    assert view.state[9 + 8] == "R"
+    controls.paint(0)
+    assert controls.verdict.text == ""  # repainting makes the last check stale
 
 
 def test_mouse_positions(controls):
     """Pixels measured on a screenshot must land on the stickers drawn there."""
     cells = controls.view.cells
     width, height = main.WINDOW_SIZE
-    for (px, py), expected in (((189, 192), 0), ((270, 516), 35), ((67, 314), 36), ((513, 314), 47),
+    for (px, py), expected in (((198, 193), 0), ((279, 535), 35), ((68, 323), 36), ((540, 323), 47),
                                ((1000, 400), None)):  # the last one is on the 3D cube
         # Ursina ignores the mouse in hidden windows, so pretend this one is visible.
         with (patch.object(application, "window_type", "onscreen"),
@@ -213,20 +213,18 @@ def test_save_and_open(controls):
         assert controls.saveable() == apply(SOLVED, "R")
         play_all(view)
 
-        # A half-painted cube can be continued, and what was filled in still follows from the rest.
-        controls.load(main.BLANK, "")
+        # A half-painted cube is saved as it is and can be continued.
+        controls.load(SOLVED, "")
         for i in range(20):
-            if view.state[i] == " ":
-                controls.pick(start[i])
-                controls.paint(i)
-        painted, shown = controls.painted, view.state
+            controls.pick(start[i])
+            controls.paint(i)
+        shown = view.state
         controls.save_to(file, controls.saveable())
         reopen()
-        assert (controls.painted, view.state) == (painted, shown)
-        for i in range(20, 54):
-            if view.state[i] == " ":
-                controls.pick(start[i])
-                controls.paint(i)
+        assert view.state == shown
+        for i in range(54):
+            controls.pick(start[i])
+            controls.paint(i)
         assert view.state == start
 
         # Bad files leave the cube alone.
@@ -435,7 +433,7 @@ def test_keys(controls):
 def test_tabs(app, controls):
     """Each tab shows only its own buttons, and only the Constructor paints."""
     resolver = main.TABS[1]
-    controls.load(main.BLANK, "")
+    controls.load(SOLVED, "")
     controls.tab_buttons[resolver].on_click()
     snapshot(app, "resolver.png")
     assert all(not e.enabled for e in controls.pages[main.TABS[0]]) and all(e.enabled for e in controls.pages[resolver])
@@ -443,7 +441,7 @@ def test_tabs(app, controls):
     mouse.hovered_entity = controls.view.cells[0]
     with patch.object(mouse, "left", True):
         controls.update()
-    assert controls.view.state == main.BLANK
+    assert controls.view.state == SOLVED
     controls.tab_buttons[main.TABS[0]].on_click()
     with patch.object(mouse, "left", True):
         controls.update()
