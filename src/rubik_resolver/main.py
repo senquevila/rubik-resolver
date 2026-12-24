@@ -43,6 +43,8 @@ BLANK = "".join(face if i % 9 == 4 else " " for i, face in enumerate(SOLVED))  #
 NET = {"U": (3, 0, "Top"), "L": (0, 3, "Left"), "F": (3, 3, "Front"), "R": (6, 3, "Right"),
        "B": (9, 3, "Back"), "D": (3, 6, "Bottom")}
 NET_LEFT, NET_TOP, NET_CELL = -0.79, 0.27, 0.054
+NET_GAP = 0.012  # between faces of the unfolded cube, so each face's border stands apart
+NET_BORDER = 0.004  # width of the light frame around each face
 # Camera angles (pitch, yaw) that look at a corner of the cube, and the three faces each one shows.
 VIEWS = {(pitch, yaw): top + sides for top, pitch in (("U", 28), ("D", -28))
          for sides, yaw in (("FR", -35), ("RB", -125), ("BL", 145), ("LF", 55))}
@@ -291,7 +293,14 @@ class Controls(Entity):
         for i in range(54):
             face, row, col = FACES[i // 9], i % 9 // 3, i % 3
             net_col, net_row, label = NET[face]
-            position = (NET_LEFT + (net_col + col + 0.5) * NET_CELL, NET_TOP - (net_row + row + 0.5) * NET_CELL)
+            left = NET_LEFT + net_col * NET_CELL + net_col // 3 * NET_GAP
+            top = NET_TOP - net_row * NET_CELL - net_row // 3 * NET_GAP
+            position = (left + (col + 0.5) * NET_CELL, top - (row + 0.5) * NET_CELL)
+            if i % 9 == 0:  # frame the face: a light border around a black backing
+                center = (left + 1.5 * NET_CELL, top - 1.5 * NET_CELL)
+                for size, paint, z in ((3 * NET_CELL + 2 * NET_BORDER, color.light_gray, 2),
+                                       (3 * NET_CELL, color.black, 1)):
+                    Entity(parent=camera.ui, model="quad", position=(*center, z), scale=size, color=paint)
             self.view.cells.append(Entity(
                 parent=camera.ui, model="quad", collider="box", position=position, scale=NET_CELL * 0.92))
             if i % 9 == 4:
@@ -315,7 +324,7 @@ class Controls(Entity):
                                scale=(0.15, 0.06), on_click=action))
         resolve.append(Button(text="Solve", parent=camera.ui, position=(NET_LEFT + 1.5 * NET_CELL, -0.38),
                               scale=(0.15, 0.06), on_click=self.solve))
-        for column, text, action in ((7.5, "Save", self.save), (10.5, "Open", self.open)):
+        for column, text, action in ((8, "Save", self.save), (11, "Open", self.open)):
             build.append(Button(text=text, parent=camera.ui, scale=(0.15, 0.06), on_click=action,
                                 position=(NET_LEFT + column * NET_CELL, NET_TOP - 8 * NET_CELL)))
         for x, text, action in ((0.27, "Back", self.view.step_back), (0.44, "Pause", self.view.toggle_pause),
