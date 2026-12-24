@@ -2,18 +2,24 @@
 import subprocess
 import sys
 from collections import deque
+from itertools import pairwise
+from math import cos, pi, sin
 from pathlib import Path
 from textwrap import fill as wrap
 
 from panda3d.core import loadPrcFileData
 from ursina import (
-    Button, EditorCamera, Entity, Mesh, Slider, Text, Ursina, Vec3, camera, color, held_keys, mouse, time, window,
+    Button, EditorCamera, Entity, Mesh, Slider, Text, Texture, Ursina, Vec3, camera, color, held_keys, mouse, time,
+    window,
 )
 from ursina.shaders.text_shader import text_shader
 from ursina.shaders.unlit_shader import unlit_shader
 from ursina.shaders.unlit_with_fog_shader import unlit_with_fog_shader
 
-from rubik_resolver.cube import COLORS, FACES, GEOMETRY, SOLVED, STICKERS, apply, fill, from_text, piece, scramble, to_text, turn, validate
+from rubik_resolver.cube import (
+    COLORS, FACES, GEOMETRY, SOLVED, STICKERS, apply, fill, from_text, piece, problems, scramble, to_text, turn,
+    validate,
+)
 from rubik_resolver.solver import Step, find, solve
 
 PAINT = {
@@ -37,9 +43,9 @@ if sys.argv[1] == "Save":
 else:
     print(filedialog.askopenfilename(**options))
 """
-# Unfolded cube: face -> (column, row) of its top left sticker, and its label.
-NET = {"U": (3, 0, "Top"), "L": (0, 3, "Left"), "F": (3, 3, "Front"), "R": (6, 3, "Right"),
-       "B": (9, 3, "Back"), "D": (3, 6, "Bottom")}
+# Unfolded cube: a cross with one side face in the middle, the other sides in a row and top/bottom above/below.
+LABELS = {"U": "Top", "L": "Left", "F": "Front", "R": "Right", "B": "Back", "D": "Bottom"}
+SIDES = "FRBL"  # around the cube: each face's right-hand neighbour comes next
 NET_LEFT, NET_TOP, NET_CELL = -0.79, 0.27, 0.054
 NET_GAP = 0.012  # between faces of the unfolded cube, so each face's border stands apart
 NET_BORDER = 0.004  # width of the light frame around each face
@@ -50,18 +56,32 @@ SCRAMBLE_SECONDS = 0.08  # per turn, at speed 1
 SOLVE_SECONDS = 0.35
 SPEEDS = [0.05, 0.1, 0.25, 0.5, 1, 2, 4]  # the stops of the slider
 WINDOW_SIZE = (1280, 750)
+LOGO = Path(__file__).with_name("logo.png")  # made from logo.svg: rsvg-convert -w 256 -h 256 logo.svg -o logo.png
 TABS = ("Constructor", "Resolver")
 TAB_COLORS = {True: color.azure, False: color.dark_gray}  # by whether the tab is open
 RESOLVER_HINT = "Press Solve to play the solution. Each move comes with the reason for it."
 PIECE_SIZE = 0.98
 STICKER_SIZE = 0.86
-MAX_MARKS = 12  # stickers of four corners
-# Letters inside a unit square, as strokes from (x, y) to (x, y).
-LETTERS = {
-    "X": [((-0.32, -0.32), (0.32, 0.32)), ((-0.32, 0.32), (0.32, -0.32))],
-    "Y": [((-0.3, 0.34), (0, 0)), ((0.3, 0.34), (0, 0)), ((0, 0.04), (0, -0.36))],
+# Characters inside a unit square, as lines through (x, y) points.
+GLYPHS = {
+    "X": [[(-0.32, -0.32), (0.32, 0.32)], [(-0.32, 0.32), (0.32, -0.32)]],
+    "A": [[(-0.3, -0.36), (0, 0.36), (0.3, -0.36)], [(-0.16, -0.06), (0.16, -0.06)]],
+    "B": [[(-0.28, -0.36), (-0.28, 0.36), (0.12, 0.36), (0.24, 0.25), (0.24, 0.11), (0.12, 0), (-0.28, 0)],
+          [(0.12, 0), (0.28, -0.12), (0.28, -0.25), (0.14, -0.36), (-0.28, -0.36)]],
+    "C": [[(0.28, 0.26), (0.12, 0.36), (-0.12, 0.36), (-0.28, 0.2), (-0.28, -0.2), (-0.12, -0.36), (0.12, -0.36),
+           (0.28, -0.26)]],
+    "D": [[(-0.28, 0.36), (0.08, 0.36), (0.28, 0.16), (0.28, -0.16), (0.08, -0.36), (-0.28, -0.36), (-0.28, 0.36)]],
+    "1": [[(-0.14, 0.22), (0.04, 0.36), (0.04, -0.36)], [(-0.16, -0.36), (0.22, -0.36)]],
+    "2": [[(-0.26, 0.22), (-0.12, 0.36), (0.12, 0.36), (0.26, 0.22), (0.26, 0.08), (-0.26, -0.36), (0.28, -0.36)]],
 }
+# A letter per piece a move is about, 1 where it is now and 2 where it goes: A1 -> A2, B1 -> B2, ...
+PIECE_NAMES = "ABCD"  # at most four corners move together
+MARK_NAMES = [name + digit for name in PIECE_NAMES for digit in "12"]
+# Each piece's pair (A1 and A2, B1 and B2, ...) has its own color, none of them a sticker color.
+MARK_COLORS = dict(zip(PIECE_NAMES, map(color.hex, ("#00e5ff", "#ff2bd6", "#b6ff00", "#a070ff"))))
 STROKE = 0.06  # half the width
+DOT_ANGLES = [k * pi / 6 for k in range(12)]
+OUTLINE = 0.1  # half the width of the black line around a colored mark, so it shows on any sticker
 # Turns a letter to read upright on each face, the same way up as on the unfolded cube.
 FACE_ROTATION = {"F": (0, 0, 0), "R": (0, -90, 0), "B": (0, 180, 0), "L": (0, 90, 0), "U": (90, 0, 0), "D": (-90, 0, 0)}
 
@@ -76,6 +96,23 @@ if sys.platform == "darwin":
         shader.compile()
 
 
+def net_layout(center):
+    """Face -> (column, row) of its top left corner on the unfolded cube, and the quarter turns clockwise
+    its stickers make, when the side face `center` sits in the middle of the cross."""
+    k = SIDES.index(center)
+    layout = {SIDES[(k + n - 1) % 4]: (3 * n, 3, 0) for n in range(4)}
+    # Top and bottom turn with the middle face so their edge next to it still touches it.
+    layout["U"], layout["D"] = (3, 0, k), (3, 6, -k)
+    return layout
+
+
+def turned(row, col, quarters):
+    """A sticker's (row, col) after its 3x3 face turns this many quarters clockwise."""
+    for _ in range(quarters % 4):
+        row, col = col, 2 - row
+    return row, col
+
+
 def paint_of(face):
     return PAINT[COLORS[face]] if face in COLORS else UNPAINTED
 
@@ -85,14 +122,24 @@ def to_scene(v):
     return Vec3(v[0], v[1], -v[2])
 
 
-def letter_mesh(letter):
+def letter_mesh(text, stroke=STROKE):
+    """The characters of `text` side by side, together filling a unit square."""
     vertices, triangles = [], []
-    for (x1, y1), (x2, y2) in LETTERS[letter]:
-        length = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
-        dx, dy = (y1 - y2) / length * STROKE, (x2 - x1) / length * STROKE
-        n = len(vertices)
-        vertices += [(x1 - dx, y1 - dy, 0), (x1 + dx, y1 + dy, 0), (x2 + dx, y2 + dy, 0), (x2 - dx, y2 - dy, 0)]
-        triangles += [n, n + 1, n + 2, n, n + 2, n + 3]
+    size = 1 if len(text) == 1 else 0.6
+    for k, char in enumerate(text):
+        shift = (k - (len(text) - 1) / 2) * 0.5
+        for line in GLYPHS[char]:
+            points = [(x * size + shift, y * size) for x, y in line]
+            for (x1, y1), (x2, y2) in pairwise(points):
+                length = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
+                ux, uy = (x2 - x1) / length * stroke, (y2 - y1) / length * stroke
+                n = len(vertices)
+                vertices += [(x1 + uy, y1 - ux, 0), (x1 - uy, y1 + ux, 0), (x2 - uy, y2 + ux, 0), (x2 + uy, y2 - ux, 0)]
+                triangles += [n, n + 1, n + 2, n, n + 2, n + 3]
+            for x, y in points:  # a round dot on every point closes the corners without poking out
+                n = len(vertices)
+                vertices += [(x + stroke * cos(a), y + stroke * sin(a), 0) for a in DOT_ANGLES]
+                triangles += [i for k in range(1, len(DOT_ANGLES) - 1) for i in (n, n + k, n + k + 1)]
     return Mesh(vertices=vertices, triangles=triangles)
 
 
@@ -122,10 +169,16 @@ class CubeView(Entity):
         ]
         self.stickers = []
         self.cells = []  # the same stickers on the unfolded cube, once there is one
-        # X marks the pieces to move and Y where they go; on the 3D cube and on the unfolded one.
-        self.marks = {(letter, flat): [Entity(model=letter_mesh(letter), double_sided=True, enabled=False)
-                                       for _ in range(MAX_MARKS)]
-                      for letter in LETTERS for flat in (False, True)}
+        # A1 marks a piece to move and A2 where it goes; on the 3D cube and on the unfolded one.
+        self.marks = {(name, flat): [Entity(model=letter_mesh(name), double_sided=True, enabled=False)
+                                     for _ in range(3)]  # a piece has at most three stickers
+                      for name in MARK_NAMES for flat in (False, True)}
+        for (name, _), marks in self.marks.items():
+            for mark in marks:  # same plane as the mark: drawn first and left out of the depth buffer, so the mark covers it
+                mark.setBin("fixed", 1)
+                outline = Entity(parent=mark, model=letter_mesh(name, OUTLINE), color=color.black, double_sided=True)
+                outline.setBin("fixed", 0)
+                outline.setDepthWrite(False)
         for pos, normal in STICKERS:
             sticker = Entity(
                 model="cube",
@@ -147,21 +200,22 @@ class CubeView(Entity):
         return self.current or (self.queue[0] if self.queue else None)
 
     def marked(self):
-        """The stickers with an X and with a Y for the upcoming turn."""
+        """Mark name (A1, A2, B1, ...) -> its stickers, for the upcoming turn."""
         entry = self.upcoming()
         targets, goals = (entry[0].targets, entry[0].goals) if entry else ((), ())
-        return {letter: [i for place in places for i in piece(*place)]
-                for letter, places in (("X", find(self.state, targets)), ("Y", goals))}
+        return {name + digit: piece(*place) for name, *places in zip(PIECE_NAMES, find(self.state, targets), goals)
+                for digit, place in zip("12", places)}
 
     def mark_targets(self):
         stickers = self.marked()
-        for (letter, flat), marks in self.marks.items():
+        ends = {digit: {i for name, places in stickers.items() if name[1] == digit for i in places} for digit in "12"}
+        for (name, flat), marks in self.marks.items():
             for mark in marks:
                 mark.enabled = False
             if flat and not self.cells:
                 continue
-            for mark, i in zip(marks, stickers[letter]):
-                self.put_mark(mark, letter, flat, i, shared=i in stickers["X"] and i in stickers["Y"])
+            for mark, i in zip(marks, stickers.get(name, ())):
+                self.put_mark(mark, name, flat, i, shared=i in ends["1"] and i in ends["2"])
 
     def put_mark(self, mark, letter, flat, i, shared):
         pos, normal = STICKERS[i]
@@ -170,18 +224,18 @@ class CubeView(Entity):
             mark.position, mark.rotation, size = out, Vec3(0, 0, 0), 1
         else:
             out, right, down = (to_scene(v) for v in GEOMETRY[FACES[i // 9]])
-            # The X rides on its piece; the Y stays where it is while faces turn.
-            turning = letter == "X" and self.current and self.stickers[i].parent == self.pivot
+            # A1 rides on its piece; A2 stays where it is while faces turn.
+            turning = letter.endswith("1") and self.current and self.stickers[i].parent == self.pivot
             mark.parent = self.pivot if turning else self.parent
             size = STICKER_SIZE
             mark.position = to_scene(pos) + out * 0.53
             mark.rotation = Vec3(*FACE_ROTATION[FACES[i // 9]])
-        if shared:  # both letters on one sticker: X at the top left, Y at the bottom right
-            side = 1 if letter == "Y" else -1
+        if shared:  # an origin and a goal on one sticker: origin at the top left, goal at the bottom right
+            side = 1 if letter.endswith("2") else -1
             mark.position += (right + down) * 0.22 * size * side
             size *= 0.55
         mark.scale = size
-        mark.color = color.black if self.state[i] in "UDR" else color.white
+        mark.color = MARK_COLORS.get(letter[0]) or (color.black if self.state[i] in "UDR" else color.white)
         mark.enabled = True
 
     def final_state(self):
@@ -288,22 +342,23 @@ class Controls(Entity):
         self.brush = "U"
 
         self.why = Text(position=(NET_LEFT, 0.385))
-        for i in range(54):
-            face, row, col = FACES[i // 9], i % 9 // 3, i % 3
-            net_col, net_row, label = NET[face]
-            left = NET_LEFT + net_col * NET_CELL + net_col // 3 * NET_GAP
-            top = NET_TOP - net_row * NET_CELL - net_row // 3 * NET_GAP
-            position = (left + (col + 0.5) * NET_CELL, top - (row + 0.5) * NET_CELL)
-            if i % 9 == 0:  # frame the face: a light border around a black backing
-                center = (left + 1.5 * NET_CELL, top - 1.5 * NET_CELL)
-                for size, paint, z in ((3 * NET_CELL + 2 * NET_BORDER, color.light_gray, 2),
-                                       (3 * NET_CELL, color.black, 1)):
-                    Entity(parent=camera.ui, model="quad", position=(*center, z), scale=size, color=paint)
-            self.view.cells.append(Entity(
-                parent=camera.ui, model="quad", collider="box", position=position, scale=NET_CELL * 0.92))
-            if i % 9 == 4:
-                Text(text=label, position=(*position, -1), origin=(0, 0), scale=0.58,
-                     color=color.black if face in "UD" else color.white)
+        # Per face: a light border around a black backing, and the face's name on its center.
+        self.frames = {face: (Entity(parent=camera.ui, model="quad", scale=3 * NET_CELL + 2 * NET_BORDER,
+                                     color=color.light_gray),
+                              Entity(parent=camera.ui, model="quad", scale=3 * NET_CELL, color=color.black),
+                              Text(text=LABELS[face], origin=(0, 0), scale=0.58,
+                                   color=color.black if face in "UD" else color.white))
+                       for face in FACES}
+        self.view.cells += [Entity(parent=camera.ui, model="quad", collider="box", scale=NET_CELL * 0.92)
+                            for _ in range(54)]
+        self.arrange("F")
+        for column, text, step in ((0.75, "<", -1), (2.25, ">", 1)):  # move the middle of the cross left / right
+            button = Button(text=" ", parent=camera.ui, scale=(0.07, 0.06),
+                            position=(NET_LEFT + column * NET_CELL, NET_TOP - 8 * NET_CELL),
+                            on_click=lambda step=step: self.arrange(SIDES[(SIDES.index(self.center) + step) % 4]))
+            button.text_entity.use_tags = False  # with tags on, "<" starts a color tag
+            button.text = text
+            build.append(button)
 
         self.palette = {}
         for n, face in enumerate(FACES):
@@ -333,9 +388,9 @@ class Controls(Entity):
             resolve.append(button)
             if text == "Pause":
                 self.pause = button
-        for y, letter in ((-0.345, "X"), (-0.403, "Y")):
-            resolve.append(Button(text=f"Go to {letter}", parent=camera.ui, position=(0, y), scale=(0.15, 0.05),
-                                  on_click=lambda letter=letter: self.go_to(letter)))
+        for y, digit in ((-0.345, "1"), (-0.403, "2")):
+            resolve.append(Button(text=f"Go to {digit}", parent=camera.ui, position=(0, y), scale=(0.15, 0.05),
+                                  on_click=lambda digit=digit: self.go_to(digit)))
         self.speed_text = Text(position=(0.735, -0.405))
         self.speed = Slider(0, len(SPEEDS) - 1, default=SPEEDS.index(1), step=1, dynamic=True, text="Speed",
                             position=(0.19, -0.415), on_value_changed=self.change_speed)
@@ -344,21 +399,37 @@ class Controls(Entity):
         resolve += [self.speed_text, self.speed]
         resolve.append(Text(text="Keys: U D L R F B turn a face (Shift: other way), Space pauses, "
                   "arrows step.  Drag the cube to look around, scroll to zoom.\n"
-                  "X: the piece to move.  Y: where it goes.  Keys X and Y turn the camera to them.",
+                  "A1, B1...: the pieces to move.  A2, B2...: where they go.  Keys 1 and 2 turn the camera to them.",
              origin=(0, 0), y=-0.46, scale=0.8))
 
         self.orbit = EditorCamera(rotate_key="left mouse", pan_speed=(0, 0))
         self.orbit.rotation = Vec3(28, -35, 0)
         self.look = None  # (pitch, yaw) the camera is moving to
         self.chosen = []  # stickers the person painted, oldest first; others move first in a swap
+        self.check_marks = []  # X on the stickers Check found wrong, flat and 3D; grows as needed
         self.initial = None  # the cube as it was when Solve was pressed
         self.dialog = None  # (file dialog process, what to do with the chosen path)
         self.pick("U")
         self.show_tab(TABS[0])
         self.load(SOLVED, "Paint your cube or press Scramble, then open Resolver")
 
+    def arrange(self, center):
+        """Lay out the unfolded cube with this side face in the middle of the cross."""
+        self.center = center
+        for face, (net_col, net_row, quarters) in net_layout(center).items():
+            left = NET_LEFT + net_col * NET_CELL + net_col // 3 * NET_GAP
+            top = NET_TOP - net_row * NET_CELL - net_row // 3 * NET_GAP
+            middle = (left + 1.5 * NET_CELL, top - 1.5 * NET_CELL)
+            for entity, z in zip(self.frames[face], (2, 1, -1)):
+                entity.position = (*middle, z)
+            for n in range(9):
+                row, col = turned(n // 3, n % 3, quarters)
+                self.view.cells[FACES.index(face) * 9 + n].position = (left + (col + 0.5) * NET_CELL,
+                                                                       top - (row + 0.5) * NET_CELL)
+
     def show_tab(self, tab):
         self.tab = tab
+        self.forget_check()
         for name, entities in self.pages.items():
             for entity in entities:
                 entity.enabled = name == tab
@@ -388,11 +459,11 @@ class Controls(Entity):
         pitch, yaw = view
         return pitch - self.orbit.rotation_x, (yaw - self.orbit.rotation_y + 180) % 360 - 180
 
-    def go_to(self, letter):
-        """Turn the camera to where most stickers with this letter show."""
-        faces = [FACES[i // 9] for i in self.view.marked()[letter]]
+    def go_to(self, digit):
+        """Turn the camera to where most stickers marked with this digit (1: origins, 2: goals) show."""
+        faces = [FACES[i // 9] for name, places in self.view.marked().items() if name[1] == digit for i in places]
         if not faces:
-            self.status.text = f"Press Solve first: then {letter} marks a piece"
+            self.status.text = f"Press Solve first: then A{digit} marks a piece"
             return
         # Between equally good views, take the one that needs the least turning.
         self.look = max(VIEWS, key=lambda view: (sum(face in VIEWS[view] for face in faces),
@@ -418,12 +489,25 @@ class Controls(Entity):
 
     def check(self):
         """Say whether the cube could be a real one, and if not, why."""
-        errors = validate(self.view.final_state())
+        self.forget_check()
+        found = problems(self.view.final_state())
+        errors = [message for message, _ in found]
         self.verdict.color = color.red if errors else color.lime
         self.verdict.text = wrap("\n".join(errors[:2]), 40) if errors else "Real cube: open Resolver and press Solve"
+        wrong = sorted({i for _, stickers in found for i in stickers})
+        while len(self.check_marks) < 2 * len(wrong):
+            self.check_marks.append(Entity(model=letter_mesh("X"), double_sided=True))
+        for mark, (i, flat) in zip(self.check_marks, ((i, flat) for i in wrong for flat in (True, False))):
+            self.view.put_mark(mark, "X", flat, i, shared=False)
+
+    def forget_check(self):
+        """The cube changed or is out of sight, so the last check no longer applies."""
+        self.verdict.text = ""
+        for mark in self.check_marks:
+            mark.enabled = False
 
     def show_cube(self, state, message):
-        self.verdict.text = ""  # the cube changed, so the last check no longer applies
+        self.forget_check()
         self.initial = None
         self.view.set_state(state)
         self.show_turn()
@@ -447,10 +531,12 @@ class Controls(Entity):
             self.chosen = [j for j in self.chosen if j != i] + [i]
             return
         if state.count(brush) >= 9:
-            # Prefer a sticker not painted by hand, then one pushed off its own face by an earlier swap,
+            # Prefer a sticker not painted by hand, then one on a face not painted on yet (so swaps don't
+            # undo faces already copied), then one pushed off its own face by an earlier swap,
             # then the same spot on its own face.
+            touched = {k // 9 for k in self.chosen} | {i // 9}
             j = min((j for j, face in enumerate(state) if face == brush and j % 9 != 4),
-                    key=lambda j: (j in self.chosen, FACES[j // 9] == brush, j % 9 != i % 9,
+                    key=lambda j: (j in self.chosen, j // 9 in touched, FACES[j // 9] == brush, j % 9 != i % 9,
                                    self.chosen.index(j) if j in self.chosen else 0))
             state[j] = state[i]
             if j in self.chosen:
@@ -533,8 +619,8 @@ class Controls(Entity):
             self.orbit.rotate_key = "nothing" if mouse.hovered_entity else "left mouse"
             if not mouse.hovered_entity:
                 self.look = None  # dragging takes over from an automatic camera move
-        elif key in ("x", "y"):
-            self.go_to(key.upper())
+        elif key in ("1", "2"):
+            self.go_to(key)
         elif key == "space":
             self.view.toggle_pause()
         elif key == "right arrow":
@@ -543,6 +629,7 @@ class Controls(Entity):
             self.view.step_back()
         elif key.upper() in FACES and not (self.view.paused and self.view.queue):
             self.initial = None
+            self.forget_check()
             self.view.play([key.upper() + ("'" if held_keys["shift"] else "")], SOLVE_SECONDS, "Turning")
 
     def update(self):
@@ -558,13 +645,16 @@ def build():
     camera.ui_lens.set_film_size(20 * window.aspect_ratio, 20)
     window.color = color.hex("#20242c")
     camera.position = (0, 0, -18)
+    # Crop the logo's rounded corners: their transparency comes out black here, and the tile matches the window anyway.
+    Entity(parent=camera.ui, model="quad", texture=Texture(LOGO), texture_scale=(0.8, 0.8), texture_offset=(0.1, 0.1),
+           scale=0.07, position=(0.8, 0.45))
     # Slide the picture sideways so the cube sits to the right of the form.
     camera.perspective_lens.set_film_offset(-0.25 * camera.perspective_lens.get_film_size()[0], 0)
     return Controls()
 
 
 def run():
-    app = Ursina(title="Rubik solver", borderless=False, fullscreen=False, size=WINDOW_SIZE,
+    app = Ursina(title="Rubik solver", icon=str(LOGO), borderless=False, fullscreen=False, size=WINDOW_SIZE,
                  development_mode=False)
     build()
     app.run()

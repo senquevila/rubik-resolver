@@ -154,9 +154,25 @@ def test_limits(app, controls):
     # Check says whether the cube is a real one.
     controls.check()
     assert controls.verdict.color == main.color.red and "piece" in controls.verdict.text, controls.verdict.text
+    # ...and puts an X on the wrong pieces, on the unfolded cube and the 3D one.
+    marked = [mark for mark in controls.check_marks if mark.enabled]
+    on_form = {view.cells.index(mark.parent) for mark in marked if mark.parent in view.cells}
+    assert {up_front, front_up} <= on_form and len(marked) == 2 * len(on_form), (on_form, len(marked))
+    snapshot(app, "check_marks.png")
     controls.load(apply(SOLVED, scramble(rng=random.Random(3))), "")
     controls.check()
     assert controls.verdict.text.startswith("Real cube")
+    assert not any(mark.enabled for mark in controls.check_marks)
+    # Swaps take from faces not painted on yet, so a face already copied stays as it is.
+    front, right = FACES.index("F") * 9, FACES.index("R") * 9
+    state = list(SOLVED)
+    state[0], state[front + 2] = "F", "U"  # a yellow left on the front face by an earlier swap
+    controls.load("".join(state), "")
+    controls.chosen = [front]  # the front face is being copied
+    controls.pick("U")
+    controls.paint(right)
+    assert view.state[front + 2] == "U" and view.state[right] == "U", view.state
+    assert view.state[:9].count("R") == 1  # the yellow came off the untouched top face
     controls.pick("U")
     controls.paint(0)
     assert controls.verdict.text == ""  # repainting makes the last check stale
@@ -178,6 +194,23 @@ def test_mouse_positions(controls):
         assert hit == expected, ((px, py), hit, expected)
         controls.input("left mouse down")
         assert controls.orbit.rotate_key == ("left mouse" if expected is None else "nothing")
+
+
+def test_center(controls):
+    """Any side face can sit in the middle; top and bottom keep touching it along their shared edge."""
+    cells, start = controls.view.cells, [cell.position for cell in controls.view.cells]
+    up, down = FACES.index("U") * 9, FACES.index("D") * 9
+    # The top and bottom stickers on the edge each side face shares with them (Kociemba order).
+    shared = {"F": (7, 1), "R": (5, 5), "B": (1, 7), "L": (3, 3)}
+    for center in main.SIDES:
+        controls.arrange(center)
+        middle, (top, bottom) = FACES.index(center) * 9, shared[center]
+        for sticker, neighbour, sign in ((cells[up + top], cells[middle + 1], 1),
+                                         (cells[down + bottom], cells[middle + 7], -1)):
+            assert abs(sticker.x - neighbour.x) < 1e-6, center
+            assert 0 < sign * (sticker.y - neighbour.y) < 2 * main.NET_CELL, center
+    controls.arrange("F")
+    assert [cell.position for cell in cells] == start
 
 
 def test_save_and_open(controls):
@@ -316,7 +349,7 @@ def test_stepping(app, controls):
 
 
 def test_marks(app, controls):
-    """X's are on the pieces each step is about and ride along; Y's stay on the places they go to."""
+    """A1, B1... are on the pieces each step is about and ride along; A2, B2... stay on the places they go to."""
     view = controls.view
 
     def sticker_at(mark):
@@ -324,21 +357,27 @@ def test_marks(app, controls):
         spots = [main.to_scene(pos) + main.to_scene(normal) * 0.5 for pos, normal in STICKERS]
         return min(range(54), key=lambda i: (spots[i] - mark.world_position).length())
 
-    def marked(letter):
-        on_cube = {sticker_at(mark) for mark in view.marks[letter, False] if mark.enabled}
-        on_form = {view.cells.index(mark.parent) for mark in view.marks[letter, True] if mark.enabled}
+    def marked(name):
+        on_cube = {sticker_at(mark) for mark in view.marks[name, False] if mark.enabled}
+        on_form = {view.cells.index(mark.parent) for mark in view.marks[name, True] if mark.enabled}
         return on_cube, on_form
+
+    def every(digit):
+        """All stickers of the marks ending in this digit, on the 3D cube and on the unfolded one."""
+        found = [marked(name) for name in main.MARK_NAMES if name[1] == digit]
+        return set().union(*(cube for cube, _ in found)), set().union(*(form for _, form in found))
 
     start = apply(SOLVED, scramble(rng=random.Random(6)))
     controls.load(start, "")
-    assert marked("X") == marked("Y") == (set(), set())
+    assert every("1") == every("2") == (set(), set())
     controls.solve()
     controls.input("space")
     for n, step in enumerate(solve(start)):
-        source = {i for place in find(view.state, step.targets) for i in piece(*place)}
+        assert len(step.targets) == len(step.goals) > 0, (n, step)
+        for name, origin, goal in zip(main.PIECE_NAMES, find(view.state, step.targets), step.goals):
+            assert marked(name + "1") == (set(piece(*origin)),) * 2, (n, step)
+            assert marked(name + "2") == (set(piece(*goal)),) * 2, (n, step)
         goal = {i for place in step.goals for i in piece(*place)}
-        assert source and marked("X") == (source, source), (n, step)
-        assert goal and marked("Y") == (goal, goal), (n, step)
         if n == 17:
             snapshot(app, "mark.png")
         if step.stage == "Position yellow corners":
@@ -350,14 +389,14 @@ def test_marks(app, controls):
         view.pose(1)
         after = turn(view.state, step.move)
         moved = {i for place in find(after, step.targets) for i in piece(*place)}
-        assert marked("X")[0] == moved and marked("Y")[0] == goal, (n, step)
+        assert every("1")[0] == moved and every("2")[0] == goal, (n, step)
         view.finish_turn()
-    assert view.state == SOLVED and marked("X") == marked("Y") == (set(), set())
+    assert view.state == SOLVED and every("1") == every("2") == (set(), set())
     controls.load(SOLVED, "")
 
 
 def test_go_to(app, controls):
-    """After "Go to X" or "Go to Y", every marked sticker of a single piece faces the camera."""
+    """After "Go to 1" or "Go to 2", every marked sticker of a single piece faces the camera."""
     view = controls.view
 
     def settle():
@@ -373,7 +412,7 @@ def test_go_to(app, controls):
         return (camera.world_position - main.to_scene(pos) - out * 0.5).dot(out) > 0
 
     controls.load(SOLVED, "")
-    controls.go_to("X")
+    controls.go_to("1")
     assert controls.look is None and "Press Solve" in controls.status.text
     checked = set()
     for seed in range(4):
@@ -382,16 +421,16 @@ def test_go_to(app, controls):
         controls.input("space")
         while view.queue:
             step = view.queue[0][0]
-            for key, letter in (("x", "X"), ("y", "Y")):
-                stickers = view.marked()[letter]
+            for key in "12":
+                stickers = [i for name, places in view.marked().items() if name[1] == key for i in places]
                 faces = "".join(sorted(FACES[i // 9] for i in stickers))
-                if len(step.targets) == 1 and (letter, faces) not in checked:
+                if len(step.targets) == 1 and (key, faces) not in checked:
                     controls.input(key)
                     settle()
-                    assert all(in_sight(i) for i in stickers), (letter, faces, controls.orbit.rotation)
+                    assert all(in_sight(i) for i in stickers), (key, faces, controls.orbit.rotation)
                     if "D" in faces and "B" in faces:
                         snapshot(app, "go_to.png")
-                    checked.add((letter, faces))
+                    checked.add((key, faces))
             view.step_forward()
             view.finish_turn()
     assert len(checked) > 30, len(checked)
@@ -399,7 +438,7 @@ def test_go_to(app, controls):
     # Dragging stops an automatic move.
     controls.load(apply(SOLVED, "R U F"), "")
     controls.solve()
-    controls.go_to("X")
+    controls.go_to("1")
     mouse.hovered_entity = None
     controls.input("left mouse down")
     assert controls.look is None
@@ -460,6 +499,7 @@ if __name__ == "__main__":
     test_painting(app, controls)
     test_limits(app, controls)
     test_mouse_positions(controls)
+    test_center(controls)
     test_save_and_open(controls)
     test_speed(app, controls)
     test_stepping(app, controls)

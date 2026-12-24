@@ -50,10 +50,9 @@ def join(steps):
 
 
 def find(state, targets):
-    """The places where these pieces are now."""
-    wanted = [set(target) for target in targets]
-    return tuple(place for places in slots() for place in places
-                 if {state[i] for i in piece(*place)} in wanted)
+    """The places where these pieces are now, in the same order."""
+    return tuple(place for target in targets for places in slots() for place in places
+                 if {state[i] for i in piece(*place)} == set(target))
 
 
 def add_goals(state, steps):

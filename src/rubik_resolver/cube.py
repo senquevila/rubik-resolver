@@ -160,15 +160,52 @@ def fill(state):
 
 def validate(state):
     """Return a list of problems; an empty list means the cube can be solved."""
+    return [message for message, _ in problems(state)]
+
+
+def problems(state):
+    """Like validate, with each problem's sticker indices; empty when the problem has no one place."""
     blank = sum(sticker not in FACES for sticker in state)
     if blank or len(state) != 54:
-        return [f"Stickers that still need a color: {blank or 54 - len(state)}."]
+        return [(f"Stickers that still need a color: {blank or 54 - len(state)}.", ())]
     if any(state[i * 9 + 4] != face for i, face in enumerate(FACES)):
-        return ["The center colors must not change."]
+        return [("The center colors must not change.", ())]
     counts = Counter(state)
-    errors = [f"There are {counts[f]} {COLORS[f]} stickers; there must be 9." for f in FACES if counts[f] != 9]
+    errors = [(f"There are {counts[f]} {COLORS[f]} stickers; there must be 9.", ()) for f in FACES if counts[f] != 9]
     if errors:
         return errors
+
+    permutations, orientations = [], []
+    for places in slots():
+        found, total = [], 0
+        for place in places:
+            stickers = piece(*place)
+            colors = "".join(state[i] for i in stickers)
+            # Rotate the colors until they spell a real piece; the amount is its flip/twist.
+            for amount in range(len(colors)):
+                name = colors[amount:] + colors[:amount]
+                if name in places:
+                    found.append((name, stickers))
+                    total += amount
+                    break
+            else:
+                errors.append((f"No real piece has these colors: {', '.join(COLORS[c] for c in colors)}.", stickers))
+        names = Counter(name for name, _ in found)
+        errors += [(f"This piece appears {n} times: {', '.join(COLORS[c] for c in name)}.",
+                    tuple(i for other, stickers in found if other == name for i in stickers))
+                   for name, n in names.items() if n > 1]
+        permutations.append([places.index(name) for name, _ in found])
+        orientations.append(total)
+    if errors:
+        return errors
+
+    if orientations[0] % 2:
+        errors.append(("An edge piece is flipped. Check the two-color pieces.", ()))
+    if orientations[1] % 3:
+        errors.append(("A corner piece is twisted. Check the three-color pieces.", ()))
+    if is_odd(permutations[0]) != is_odd(permutations[1]):
+        errors.append(("Two pieces are swapped. Check that every face was painted the right way round.", ()))
+    return errors
 
     permutations, orientations = [], []
     for places in slots():

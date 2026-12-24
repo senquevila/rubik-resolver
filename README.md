@@ -25,19 +25,23 @@ uv run rubik-resolver
    si pintas de blanco una casilla amarilla, una casilla blanca pasa a amarilla,
    así que cada color siempre queda en 9. Las casillas que ya pintaste no se mueven.
 3. Botones: **Reset** (cubo resuelto), **Scramble** (mezcla al azar),
-   **Check** (dice si el cubo es real y, si no, por qué), **Save** / **Open** (guardar o abrir un `.txt`).
+   **Check** (dice si el cubo es real y, si no, por qué, con una X en las piezas imposibles o repetidas), **Save** / **Open** (guardar o abrir un `.txt`).
+4. Con **<** / **>** cambias qué cara lateral queda en el centro de la cruz; Top y Bottom giran
+   para seguir tocándola. Solo cambia el dibujo, no el cubo.
 
 ### Pestaña Resolver
 
 Pulsa **Solve**. Cada movimiento se muestra con su razón; en el cubo,
-**X** marca la pieza que se mueve y **Y** a dónde va.
+cada pieza que se mueve lleva una letra: **A1** marca dónde está y **A2** a dónde va;
+si se mueven varias a la vez, siguen **B1**/**B2**, **C1**/**C2**... Cada pareja tiene su propio color
+(A celeste, B rosa, C verde lima, D violeta), con borde negro para que se vea sobre cualquier casilla.
 
 | Tecla | Acción |
 |-------|--------|
 | `U D L R F B` | Girar una cara (Shift: al revés) |
 | Espacio | Pausa / continuar |
 | Flechas | Paso atrás / adelante |
-| `X` / `Y` | Girar la cámara hacia la pieza o su destino |
+| `1` / `2` | Girar la cámara hacia las piezas (1) o sus destinos (2) |
 | Arrastrar / rueda | Rotar la vista / zoom |
 
 Etapas de la solución: cruz blanca, esquinas blancas, aristas de la capa media,
