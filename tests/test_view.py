@@ -11,7 +11,7 @@ from ursina import Ursina, application, camera, held_keys, mouse, time
 
 from rubik_resolver import main
 from rubik_resolver.cube import COLORS, FACES, INDEX, MOVES, SOLVED, STICKERS, apply, piece, scramble, turn
-from rubik_resolver.solver import find, solve
+from rubik_resolver.solver import find, solve, tracks
 
 
 def read_scene(view):
@@ -349,7 +349,7 @@ def test_stepping(app, controls):
 
 
 def test_marks(app, controls):
-    """A1, B1... are on the pieces each step is about and ride along; A2, B2... stay on the places they go to."""
+    """A1, B1... are on the stickers of the pieces each step is about and ride along; A2, B2... stay where they go."""
     view = controls.view
 
     def sticker_at(mark):
@@ -374,9 +374,12 @@ def test_marks(app, controls):
     controls.input("space")
     for n, step in enumerate(solve(start)):
         assert len(step.targets) == len(step.goals) > 0, (n, step)
-        for name, origin, goal in zip(main.PIECE_NAMES, find(view.state, step.targets), step.goals):
-            assert marked(name + "1") == (set(piece(*origin)),) * 2, (n, step)
-            assert marked(name + "2") == (set(piece(*goal)),) * 2, (n, step)
+        origins = tracks(view.state, step.targets)
+        assert len(origins) == len(step.landings) == sum(map(len, step.targets)), (n, step)
+        for name, origin, landing, face in zip(main.PATH_NAMES, origins, step.landings, "".join(step.targets)):
+            assert view.state[origin] == face, (n, step)
+            assert marked(name + "1") == ({origin},) * 2, (n, step)
+            assert marked(name + "2") == ({landing},) * 2, (n, step)
         goal = {i for place in step.goals for i in piece(*place)}
         if n == 17:
             snapshot(app, "mark.png")

@@ -32,9 +32,10 @@ uv run rubik-resolver
 ### Pestaña Resolver
 
 Pulsa **Solve**. Cada movimiento se muestra con su razón; en el cubo,
-cada pieza que se mueve lleva una letra: **A1** marca dónde está y **A2** a dónde va;
-si se mueven varias a la vez, siguen **B1**/**B2**, **C1**/**C2**... Cada pareja tiene su propio color
-(A celeste, B rosa, C verde lima, D violeta), con borde negro para que se vea sobre cualquier casilla.
+cada casilla de color que se mueve sigue un camino con su propia letra: **A1** marca dónde está y **A2**
+a dónde va. Los demás caminos siguen con **B1**/**B2**, **C1**/**C2**... (una arista son dos caminos,
+una esquina tres). Cada camino tiene su color (A celeste, B rosa, C verde lima...), con borde negro
+para que se vea sobre cualquier casilla.
 
 | Tecla | Acción |
 |-------|--------|

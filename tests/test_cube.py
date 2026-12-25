@@ -66,6 +66,8 @@ def test_solver(count=1000):
                 assert len(step.goals) == len(step.targets)
                 for goal in step.goals:
                     assert any({now[i] for i in piece(*goal)} == set(target) for target in step.targets)
+                # Each sticker lands where its path says: the colors in order, A2 first.
+                assert "".join(now[i] for i in step.landings) == "".join(step.targets), step
             assert all(target_exists(target) for target in step.targets) and step.targets, step
             # The marked piece is the one the text names, if it names one.
             if len(step.targets) == 1 and ("-" in step.why):

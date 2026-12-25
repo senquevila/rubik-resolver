@@ -17,10 +17,10 @@ from ursina.shaders.unlit_shader import unlit_shader
 from ursina.shaders.unlit_with_fog_shader import unlit_with_fog_shader
 
 from rubik_resolver.cube import (
-    COLORS, FACES, GEOMETRY, SOLVED, STICKERS, apply, fill, from_text, piece, problems, scramble, to_text, turn,
+    COLORS, FACES, GEOMETRY, SOLVED, STICKERS, apply, fill, from_text, problems, scramble, to_text, turn,
     validate,
 )
-from rubik_resolver.solver import Step, find, solve
+from rubik_resolver.solver import Step, solve, tracks
 
 PAINT = {
     "yellow": color.hex("#ffd500"), "white": color.hex("#f5f5f5"), "green": color.hex("#009b48"),
@@ -71,14 +71,24 @@ GLYPHS = {
     "C": [[(0.28, 0.26), (0.12, 0.36), (-0.12, 0.36), (-0.28, 0.2), (-0.28, -0.2), (-0.12, -0.36), (0.12, -0.36),
            (0.28, -0.26)]],
     "D": [[(-0.28, 0.36), (0.08, 0.36), (0.28, 0.16), (0.28, -0.16), (0.08, -0.36), (-0.28, -0.36), (-0.28, 0.36)]],
+    "E": [[(0.26, 0.36), (-0.26, 0.36), (-0.26, -0.36), (0.26, -0.36)], [(-0.26, 0), (0.18, 0)]],
+    "F": [[(0.26, 0.36), (-0.26, 0.36), (-0.26, -0.36)], [(-0.26, 0), (0.18, 0)]],
+    "G": [[(0.28, 0.26), (0.12, 0.36), (-0.12, 0.36), (-0.28, 0.2), (-0.28, -0.2), (-0.12, -0.36), (0.12, -0.36),
+           (0.28, -0.22), (0.28, -0.02), (0.04, -0.02)]],
+    "H": [[(-0.26, 0.36), (-0.26, -0.36)], [(0.26, 0.36), (0.26, -0.36)], [(-0.26, 0), (0.26, 0)]],
+    "I": [[(0, 0.36), (0, -0.36)], [(-0.18, 0.36), (0.18, 0.36)], [(-0.18, -0.36), (0.18, -0.36)]],
+    "J": [[(-0.06, 0.36), (0.26, 0.36)], [(0.14, 0.36), (0.14, -0.2), (0, -0.36), (-0.14, -0.36), (-0.26, -0.22)]],
+    "K": [[(-0.26, 0.36), (-0.26, -0.36)], [(0.26, 0.36), (-0.26, -0.04)], [(-0.1, 0.06), (0.28, -0.36)]],
+    "L": [[(-0.24, 0.36), (-0.24, -0.36), (0.26, -0.36)]],
     "1": [[(-0.14, 0.22), (0.04, 0.36), (0.04, -0.36)], [(-0.16, -0.36), (0.22, -0.36)]],
     "2": [[(-0.26, 0.22), (-0.12, 0.36), (0.12, 0.36), (0.26, 0.22), (0.26, 0.08), (-0.26, -0.36), (0.28, -0.36)]],
 }
-# A letter per piece a move is about, 1 where it is now and 2 where it goes: A1 -> A2, B1 -> B2, ...
-PIECE_NAMES = "ABCD"  # at most four corners move together
-MARK_NAMES = [name + digit for name in PIECE_NAMES for digit in "12"]
-# Each piece's pair (A1 and A2, B1 and B2, ...) has its own color, none of them a sticker color.
-MARK_COLORS = dict(zip(PIECE_NAMES, map(color.hex, ("#00e5ff", "#ff2bd6", "#b6ff00", "#a070ff"))))
+# A letter per path a sticker of a moving piece takes, 1 where it is now and 2 where it goes: A1 -> A2, B1 -> B2, ...
+PATH_NAMES = "ABCDEFGHIJKL"  # at most four corners, three stickers each, move together
+MARK_NAMES = [name + digit for name in PATH_NAMES for digit in "12"]
+# Each path has its own color, none of them a sticker color; after six they start over.
+PATH_COLORS = ("#00e5ff", "#ff2bd6", "#b6ff00", "#a070ff", "#8b5a2b", "#00ffa0")
+MARK_COLORS = {name: color.hex(PATH_COLORS[k % len(PATH_COLORS)]) for k, name in enumerate(PATH_NAMES)}
 STROKE = 0.06  # half the width
 DOT_ANGLES = [k * pi / 6 for k in range(12)]
 OUTLINE = 0.1  # half the width of the black line around a colored mark, so it shows on any sticker
@@ -169,9 +179,8 @@ class CubeView(Entity):
         ]
         self.stickers = []
         self.cells = []  # the same stickers on the unfolded cube, once there is one
-        # A1 marks a piece to move and A2 where it goes; on the 3D cube and on the unfolded one.
-        self.marks = {(name, flat): [Entity(model=letter_mesh(name), double_sided=True, enabled=False)
-                                     for _ in range(3)]  # a piece has at most three stickers
+        # A1 marks a sticker to move and A2 where it goes; on the 3D cube and on the unfolded one.
+        self.marks = {(name, flat): [Entity(model=letter_mesh(name), double_sided=True, enabled=False)]
                       for name in MARK_NAMES for flat in (False, True)}
         for (name, _), marks in self.marks.items():
             for mark in marks:  # same plane as the mark: drawn first and left out of the depth buffer, so the mark covers it
@@ -200,11 +209,11 @@ class CubeView(Entity):
         return self.current or (self.queue[0] if self.queue else None)
 
     def marked(self):
-        """Mark name (A1, A2, B1, ...) -> its stickers, for the upcoming turn."""
+        """Mark name (A1, A2, B1, ...) -> its sticker, as a 1-tuple, for the upcoming turn."""
         entry = self.upcoming()
-        targets, goals = (entry[0].targets, entry[0].goals) if entry else ((), ())
-        return {name + digit: piece(*place) for name, *places in zip(PIECE_NAMES, find(self.state, targets), goals)
-                for digit, place in zip("12", places)}
+        targets, landings = (entry[0].targets, entry[0].landings) if entry else ((), ())
+        return {name + digit: (i,) for name, *ends in zip(PATH_NAMES, tracks(self.state, targets), landings)
+                for digit, i in zip("12", ends)}
 
     def mark_targets(self):
         stickers = self.marked()

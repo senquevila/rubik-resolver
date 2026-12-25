@@ -17,6 +17,7 @@ class Step(NamedTuple):
     why: str = ""
     targets: tuple = ()  # colors of the pieces this move is about, such as ("DF",)
     goals: tuple = ()  # places where those pieces end up once this reason is done
+    landings: tuple = ()  # the sticker each color of those pieces ends on, in the order of tracks()
 
 
 def right_of(front, steps=1):
@@ -55,13 +56,20 @@ def find(state, targets):
                  if {state[i] for i in piece(*place)} == set(target))
 
 
+def tracks(state, targets):
+    """The sticker showing each color of these pieces now: the first color of the first piece, then the next..."""
+    return tuple(next(i for i in piece(*place) if state[i] == face)
+                 for target, place in zip(targets, find(state, targets)) for face in target)
+
+
 def add_goals(state, steps):
     """Play each run of moves that share a reason to its end, to see where its pieces go."""
     result = []
     for _, run in groupby(steps, key=lambda step: (step.why, step.targets)):
         run = list(run)
         state = apply(state, [step.move for step in run])
-        result += [step._replace(goals=find(state, step.targets)) for step in run]
+        result += [step._replace(goals=find(state, step.targets), landings=tracks(state, step.targets))
+                   for step in run]
     return result
 
 
