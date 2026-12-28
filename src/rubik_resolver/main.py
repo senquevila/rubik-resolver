@@ -439,6 +439,8 @@ class Controls(Entity):
     def show_tab(self, tab):
         self.tab = tab
         self.forget_check()
+        if tab == TABS[0]:  # the solution only plays in the Resolver; it waits there, paused, until Play
+            self.view.paused = bool(self.view.queue)
         for name, entities in self.pages.items():
             for entity in entities:
                 entity.enabled = name == tab

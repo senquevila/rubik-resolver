@@ -489,6 +489,16 @@ def test_tabs(app, controls):
         controls.update()
     assert controls.view.state[0] == controls.brush
     mouse.hovered_entity = None
+    # Leaving the Resolver while it solves pauses it, at the end of the turn under way.
+    controls.load(apply(SOLVED, scramble(rng=random.Random(1))), "")
+    controls.tab_buttons[resolver].on_click()
+    controls.solve()
+    controls.tab_buttons[main.TABS[0]].on_click()
+    left = len(controls.view.queue)
+    for _ in range(50):
+        time.dt = 0.1
+        controls.view.update()
+    assert controls.view.paused and len(controls.view.queue) == left and not controls.view.current
     controls.load(SOLVED, "")
 
 
